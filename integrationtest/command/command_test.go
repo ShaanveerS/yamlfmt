@@ -85,6 +85,15 @@ func TestLineOutput(t *testing.T) {
 	}.Run(t)
 }
 
+func TestSlimOutput(t *testing.T) {
+	TestCase{
+		Dir:     "slim_output",
+		Command: yamlfmtWithArgs("-lint -output_format slim ."),
+		Update:  *updateFlag,
+		IsError: true,
+	}.Run(t)
+}
+
 func TestDry(t *testing.T) {
 	TestCase{
 		Dir:     "dry",

@@ -22,6 +22,8 @@ import (
 
 	"github.com/google/yamlfmt"
 	"github.com/google/yamlfmt/internal/gitlab"
+	"github.com/pmezard/go-difflib/difflib"
+	godiff "github.com/sourcegraph/go-diff/diff"
 )
 
 type EngineOutputFormat string
@@ -29,6 +31,7 @@ type EngineOutputFormat string
 const (
 	EngineOutputDefault   EngineOutputFormat = "default"
 	EngineOutputSingeLine EngineOutputFormat = "line"
+	EngineOutputSlim      EngineOutputFormat = "slim"
 	EngineOutputGitlab    EngineOutputFormat = "gitlab"
 )
 
@@ -38,6 +41,8 @@ func getEngineOutput(t EngineOutputFormat, operation yamlfmt.Operation, files ya
 		return engineOutput{Operation: operation, Files: files, Quiet: quiet, Verbose: verbose}, nil
 	case EngineOutputSingeLine:
 		return engineOutputSingleLine{Operation: operation, Files: files, Quiet: quiet}, nil
+	case EngineOutputSlim:
+		return engineOutputSlim{Operation: operation, Files: files, Quiet: quiet, Verbose: verbose}, nil
 	case EngineOutputGitlab:
 		return engineOutputGitlab{Operation: operation, Files: files, Compact: quiet}, nil
 
@@ -102,6 +107,116 @@ func (eosl engineOutputSingleLine) String() string {
 		msg += fmt.Sprintf("%s: formatting difference found\n", fileDiff.Path)
 	}
 	return msg
+}
+
+type engineOutputSlim struct {
+	Operation yamlfmt.Operation
+	Files     yamlfmt.FileDiffs
+	Quiet     bool
+	Verbose   bool
+}
+
+func (eos engineOutputSlim) String() string {
+	switch eos.Operation {
+	case yamlfmt.OperationFormat:
+		// Formatting only produces output in verbose mode.
+		if !eos.Verbose {
+			return ""
+		}
+	case yamlfmt.OperationLint, yamlfmt.OperationDry:
+	default:
+		return ""
+	}
+
+	var msg string
+	switch eos.Operation {
+	case yamlfmt.OperationFormat:
+		msg = "The following files were modified:"
+	case yamlfmt.OperationLint:
+		msg = "The following formatting differences were found:"
+		if eos.Quiet {
+			msg = "The following files had formatting differences:"
+		}
+	case yamlfmt.OperationDry:
+		if eos.Quiet {
+			msg = "The following files would be formatted:"
+		}
+	}
+
+	var b strings.Builder
+	if msg != "" {
+		b.WriteString(msg)
+		b.WriteString("\n\n")
+	}
+
+	if eos.Quiet {
+		b.WriteString(eos.Files.StrOutputQuiet())
+		return b.String()
+	}
+
+	for _, path := range sortedFileDiffPaths(eos.Files) {
+		fileDiff := eos.Files[path]
+		if !fileDiff.Diff.Changed() {
+			continue
+		}
+
+		output, err := slimFileDiff(fileDiff)
+		if err != nil {
+			b.WriteString(fmt.Sprintf("%s: failed to render slim diff: %v\n", path, err))
+			continue
+		}
+		b.WriteString(output)
+		if !strings.HasSuffix(output, "\n") {
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
+
+func sortedFileDiffPaths(files yamlfmt.FileDiffs) []string {
+	paths := []string{}
+	for path := range files {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	return paths
+}
+
+func slimFileDiff(fileDiff *yamlfmt.FileDiff) (string, error) {
+	diffString, err := difflib.GetUnifiedDiffString(difflib.UnifiedDiff{
+		A:        splitUnifiedLines(fileDiff.Diff.GetOriginal()),
+		B:        splitUnifiedLines(fileDiff.Diff.GetFormatted()),
+		FromFile: fileDiff.Path,
+		ToFile:   fileDiff.Path,
+		Eol:      fileDiff.Diff.LineSep,
+		Context:  3,
+	})
+	if err != nil {
+		return "", err
+	}
+
+	parsedDiff, err := godiff.ParseFileDiff([]byte(diffString))
+	if err != nil {
+		return "", err
+	}
+	printedDiff, err := godiff.PrintFileDiff(parsedDiff)
+	if err != nil {
+		return "", err
+	}
+	return string(printedDiff), nil
+}
+
+func splitUnifiedLines(content string) []string {
+	if content == "" {
+		return []string{}
+	}
+
+	lines := strings.SplitAfter(content, "\n")
+	// strings.SplitAfter returns a trailing empty entry when input ends in \n.
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
 }
 
 type engineOutputGitlab struct {

@@ -1,0 +1,8 @@
+The following formatting differences were found:
+
+--- x.yaml
++++ x.yaml
+@@ -1,2 +1,2 @@
+ 6tark:
+- does: 64
++  does: 64
